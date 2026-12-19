@@ -1,24 +1,24 @@
 # Momentum Stock Scanner
 
-A minimal dark momentum stock scanner built with React and Vite. Screens equities for low-float, high relative-volume breakouts using the Polygon.io API, with an optional Finnhub float lookup and a built-in simulated mode.
+I built this to practice working with live market data and polling APIs on the frontend without a backend. It screens for low-float, high relative-volume breakouts using Polygon.io, lets you optionally pull float data from Finnhub, and runs in simulated mode if you just want to try it out without API keys.
 
 ![Momentum Stock Scanner preview](assets/preview.jpg)
 
-## Features
+## What it does
 
-- **Featured Breakout Chart**: Live-updating SVG sparkline with vertical volume histogram bars in muted emerald (`#4ea87b`) alongside a clickable top-4 ticker list.
-- **Sortable 5-Pillar Screener**: Scores every ticker `0–5` across relative volume, total volume, gap %, price range, and float, shown as minimal 5-dot signal indicators.
-- **Simulated Mode**: Works right out of the box with generated live tick data — no API key needed.
-- **Live Polygon.io Mode**: Supply a key in **Criteria** to poll market snapshots every 15s (automatically falls back to comparing the two most recent completed trading sessions on free-tier `403` responses).
-- **Optional Float Enrichment**: Add a Finnhub API key to pull share count as a float proxy for shortlisted tickers.
-- **Custom Criteria Panel**: Adjust thresholds for RVol, volume, gap %, price range, and max float on the fly.
+- **Featured breakout chart** — live SVG sparkline with volume bars paired with a top-4 list you can click through to inspect different tickers.
+- **5-pillar screener** — scores each stock from `0` to `5` across relative volume, total volume, gap %, price range, and float, shown as simple dots in the Signal column.
+- **Simulated mode** — works right away with fake live ticks, no keys needed.
+- **Live mode (Polygon.io)** — drop a key in **Criteria** to poll real snapshots every 15s. If you're on the free tier and hit a `403`, it automatically falls back to comparing the last two completed trading days.
+- **Float lookup (Finnhub)** — optional key to pull share count as a rough float proxy.
+- **Tweakable criteria** — sliders for RVol, volume, gap %, price range, and max float so you can filter however you like.
 
-## Tech Stack
+## Stack
 
-- **Frontend**: React, Vite, JavaScript, CSS, `lucide-react`
-- **Data**: Polygon.io API, Finnhub API (optional, keys stay in-session only)
+- **Frontend:** React, Vite, JavaScript, CSS, `lucide-react`
+- **APIs:** Polygon.io, Finnhub (optional, keys stay in memory only)
 
-## Running Locally
+## Running it locally
 
 ```bash
 git clone https://github.com/KrishTday/Momentum-Stock-Scanner.git
@@ -27,4 +27,4 @@ npm install
 npm run dev
 ```
 
-Open the local URL shown in your terminal (usually `http://localhost:5173`). Click **Criteria** to enter API keys or leave it in Simulated mode.
+Open the URL printed in your terminal (usually `http://localhost:5173`). Click **Criteria** to add API keys, or just leave it in simulated mode.
