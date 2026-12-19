@@ -328,6 +328,8 @@ export default function ExplosiveScanner() {
   const [sortDir, setSortDir] = useState("desc");
   const [showSettings, setShowSettings] = useState(false);
   const [selectedSymbol, setSelectedSymbol] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [viewMode, setViewMode] = useState("all"); // all | top | gainers
   const [polygonKey, setPolygonKey] = useState("");
   const [finnhubKey, setFinnhubKey] = useState("");
   const [liveStatus, setLiveStatus] = useState("idle");
@@ -409,7 +411,16 @@ export default function ExplosiveScanner() {
   }, [live, useLiveData, polygonKey, finnhubKey, criteria.minRvol, criteria.minVolume, criteria.minGap, criteria.priceMin, criteria.priceMax, liveStatus === "eod"]);
 
   const scored = useMemo(() => stocks.map((s) => ({ ...s, score: scoreOf(s, criteria) })), [stocks, criteria]);
-  const filtered = useMemo(() => scored.filter((s) => s.score >= 1), [scored]);
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toUpperCase();
+    return scored.filter((s) => {
+      if (s.score < 1) return false;
+      if (viewMode === "top" && s.score < 5) return false;
+      if (viewMode === "gainers" && s.change <= 0) return false;
+      if (q && !s.symbol.toUpperCase().includes(q) && !s.sector.toUpperCase().includes(q)) return false;
+      return true;
+    });
+  }, [scored, searchQuery, viewMode]);
 
   const sorted = useMemo(() => {
     const arr = [...filtered];
@@ -505,7 +516,42 @@ export default function ExplosiveScanner() {
               </span>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter ticker..."
+                aria-label="Filter ticker"
+                style={{
+                  width: 130,
+                  background: "#0a0a0a",
+                  color: "#ededec",
+                  border: `1px solid ${border}`,
+                  borderRadius: 6,
+                  padding: "5px 9px",
+                  fontSize: 12,
+                  outline: "none",
+                }}
+              />
+              {[["all", "All"], ["top", "5/5"], ["gainers", "Gainers"]].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setViewMode(id)}
+                  style={{
+                    background: viewMode === id ? "rgba(237,237,236,0.08)" : "transparent",
+                    color: viewMode === id ? "#ededec" : muted,
+                    border: `1px solid ${viewMode === id ? borderStrong : border}`,
+                    borderRadius: 6,
+                    padding: "5px 9px",
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => setLive((v) => !v)}
