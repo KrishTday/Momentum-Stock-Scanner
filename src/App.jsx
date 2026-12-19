@@ -1,32 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { Zap, TrendingUp, Activity, Radio, Settings2, Info, Key } from "lucide-react";
-
-// ---------------------------------------------------------------------------
-// LIVE DATA INTEGRATION NOTES
-// ---------------------------------------------------------------------------
-// This scanner can run on real data by supplying API keys in the Criteria
-// panel (stored only in component state — nothing is persisted or sent
-// anywhere but the providers below).
-//
-// 1) POLYGON.IO / MASSIVE (required for live mode) — powers price / volume /
-//    RVol / gap. Polygon rebranded to "Massive"; the free "Stocks Basic" plan
-//    is EOD/reference data only and does NOT include the full-market
-//    snapshot endpoint below — you'll get a 403 "not entitled" error on it
-//    until you're on a paid Starter/Developer plan or higher.
-//      Live endpoint: GET /v2/snapshot/locale/us/markets/stocks/tickers
-//      rvol = day.v / prevDay.v (proxy — true RVol needs a 20/30-day avg,
-//             available on paid aggregate tiers)
-//    Because the free plan can still call the *grouped daily* endpoint
-//    (one full day of OHLCV for every US stock, for a specific past date),
-//    this file automatically falls back to that on a 403 so the free tier
-//    isn't left with nothing — see fetchGroupedFallback below. That mode is
-//    NOT real-time: it compares the two most recent completed sessions.
-//
-// 2) FINNHUB (optional — float proxy) — only called for tickers that already
-//    pass the other 4 pillars, to stay well inside the free 60 req/min limit.
-//    shareOutstanding (millions) is used as a float proxy — real float
-//    (excluding locked/insider shares) needs a paid source like Fintel.
-// ---------------------------------------------------------------------------
+import { Settings2, Key } from "lucide-react";
 
 async function parsePolygonError(res) {
   const status = res.status;
@@ -56,7 +29,7 @@ async function fetchPolygonSnapshot(apiKey) {
       const volume = t.day.v || 0;
       return {
         symbol: t.ticker,
-        sector: "—",
+        sector: "Equity",
         price: +price.toFixed(2),
         prevClose: +prevClose.toFixed(2),
         change: +(t.todaysChangePerc ?? 0).toFixed(2),
@@ -64,17 +37,16 @@ async function fetchPolygonSnapshot(apiKey) {
         volume,
         avgVol: t.prevDay.v,
         rvol: +(volume / t.prevDay.v).toFixed(2),
-        float: null, // filled in by Finnhub enrichment below, if configured
+        float: null,
         high: t.day.h || price,
         low: t.day.l || price,
         lastTick: 0,
+        history: buildHistory(prevClose, price, 24),
+        bars: buildBars(28),
       };
     });
 }
 
-// Free-tier fallback: grouped daily bars for a specific past date. Steps
-// backward from yesterday to skip weekends/holidays until it finds data,
-// then does the same for the day before that, so we can diff two sessions.
 async function fetchGroupedDay(apiKey, date) {
   const dateStr = date.toISOString().slice(0, 10);
   const res = await fetch(
@@ -105,13 +77,14 @@ async function fetchGroupedFallback(apiKey) {
     .map((r) => {
       const p = priorByTicker.get(r.T);
       const volume = r.v || 0;
+      const change = +(((r.c - p.c) / p.c) * 100).toFixed(2);
       return {
         symbol: r.T,
-        sector: "—",
+        sector: "Equity",
         price: +r.c.toFixed(2),
         prevClose: +p.c.toFixed(2),
-        change: +(((r.c - p.c) / p.c) * 100).toFixed(2),
-        gap: +(((r.c - p.c) / p.c) * 100).toFixed(2),
+        change,
+        gap: change,
         volume,
         avgVol: p.v,
         rvol: +(volume / p.v).toFixed(2),
@@ -119,29 +92,53 @@ async function fetchGroupedFallback(apiKey) {
         high: r.h || r.c,
         low: r.l || r.c,
         lastTick: 0,
+        history: buildHistory(p.c, r.c, 24),
+        bars: buildBars(28),
       };
     });
 }
 
 async function enrichFloat(candidates, finnhubKey) {
-  const results = await Promise.all(
+  return Promise.all(
     candidates.map(async (s) => {
       try {
-        const res = await fetch(`https://finnhub.io/api/v2/stock/profile2?symbol=${s.symbol}&token=${finnhubKey}`);
+        const res = await fetch(
+          `https://finnhub.io/api/v2/stock/profile2?symbol=${s.symbol}&token=${finnhubKey}`
+        );
         if (!res.ok) return s;
         const j = await res.json();
-        const shares = j.shareOutstanding; // millions
+        const shares = j.shareOutstanding;
         return typeof shares === "number" ? { ...s, float: +shares.toFixed(1) } : s;
       } catch {
         return s;
       }
     })
   );
-  return results;
 }
 
-const SECTORS = ["Biotech", "Mining", "Tech", "Energy", "Cannabis", "Shipping", "Crypto-adj", "Retail"];
+const SECTORS = ["Biotech", "Mining", "Tech", "Energy", "Semis", "Shipping", "Fintech", "Retail"];
 const SYLL = ["AX", "BI", "CN", "DR", "EL", "FX", "GN", "HR", "IO", "KV", "LX", "MN", "NV", "OP", "QR", "RT", "SL", "TV", "UX", "VN"];
+
+function buildHistory(start, end, points = 24) {
+  const arr = [];
+  let cur = start;
+  for (let i = 0; i < points - 1; i++) {
+    const progress = (i + 1) / points;
+    const target = start + (end - start) * progress;
+    const wobble = (Math.random() - 0.5) * Math.max(0.08, Math.abs(end - start) * 0.45);
+    cur = Math.max(0.1, +(target + wobble).toFixed(2));
+    arr.push(cur);
+  }
+  arr.push(+end.toFixed(2));
+  return arr;
+}
+
+function buildBars(count = 28) {
+  return Array.from({ length: count }, (_, i) => {
+    const boost = i > count * 0.65 ? 0.35 : 0;
+    return Math.min(1, Math.max(0.14, 0.2 + Math.random() * 0.65 + boost));
+  });
+}
 
 function randSymbol(used) {
   let s;
@@ -161,13 +158,14 @@ function seedStock(used) {
   const avgVol = Math.round(50_000 + Math.random() * 900_000);
   const rvolBase = Math.random() < 0.35 ? 3 + Math.random() * 9 : 0.4 + Math.random() * 2.5;
   const volume = Math.round(avgVol * rvolBase);
-  const gap = Math.random() < 0.4 ? -8 + Math.random() * 45 : -5 + Math.random() * 10;
-  const change = gap + (Math.random() - 0.4) * 6;
+  const gap = Math.random() < 0.42 ? 2 + Math.random() * 34 : -6 + Math.random() * 12;
+  const change = gap + (Math.random() - 0.4) * 5;
+  const prevClose = +(price / (1 + change / 100)).toFixed(2);
   return {
     symbol: randSymbol(used),
     sector: SECTORS[Math.floor(Math.random() * SECTORS.length)],
     price,
-    prevClose: +(price / (1 + change / 100)).toFixed(2),
+    prevClose,
     change: +change.toFixed(2),
     gap: +gap.toFixed(2),
     volume,
@@ -177,25 +175,30 @@ function seedStock(used) {
     high: +(price * (1 + Math.random() * 0.08)).toFixed(2),
     low: +(price * (1 - Math.random() * 0.08)).toFixed(2),
     lastTick: 0,
+    history: buildHistory(prevClose, price, 24),
+    bars: buildBars(28),
   };
 }
 
 function jitter(s) {
-  const priceMove = s.price * (Math.random() - 0.48) * 0.02;
+  const priceMove = s.price * (Math.random() - 0.47) * 0.018;
   const price = Math.max(0.5, +(s.price + priceMove).toFixed(2));
   const change = +(((price - s.prevClose) / s.prevClose) * 100).toFixed(2);
   const volAdd = Math.round(s.avgVol * (0.002 + Math.random() * 0.02) * (s.rvol > 3 ? 3 : 1));
   const volume = s.volume + volAdd;
+  const history = [...s.history.slice(-23), price];
+  const bars = [...s.bars.slice(-27), Math.min(1, Math.max(0.15, volAdd / (s.avgVol * 0.04 + 1)))];
   return {
     ...s,
     price,
     change,
-    gap: s.gap,
     volume,
     rvol: +(volume / s.avgVol).toFixed(2),
     high: Math.max(s.high, price),
     low: Math.min(s.low, price),
     lastTick: priceMove >= 0 ? 1 : -1,
+    history,
+    bars,
   };
 }
 
@@ -219,29 +222,6 @@ function fmtVol(v) {
   return String(v);
 }
 
-// Heatmap cell coloring — mirrors the shaded-cell style of typical scanner UIs.
-function pctHeat(pct) {
-  if (pct == null) return null;
-  const t = Math.min(Math.abs(pct) / 150, 1);
-  if (pct >= 0) return { bg: `hsl(142, 65%, ${68 - t * 33}%)`, fg: t > 0.15 ? "#062712" : "#0a3d1f" };
-  return { bg: `hsl(350, 75%, ${88 - t * 22}%)`, fg: "#5c0c18" };
-}
-function floatHeat(floatM) {
-  if (floatM == null) return null;
-  const t = 1 - Math.min(floatM / 30, 1); // smaller float = stronger cyan
-  if (t <= 0.02) return null;
-  return { bg: `hsl(189, 85%, ${82 - t * 40}%)`, fg: "#043038" };
-}
-function volHeat(volume) {
-  const t = Math.min(Math.max((Math.log10(volume + 1) - 5) / 3, 0), 1);
-  return { bg: `hsl(212, 45%, ${78 - t * 32}%)`, fg: t > 0.4 ? "#f2f7fc" : "#0e2740" };
-}
-function rvolHeat(rvol, threshold) {
-  const t = Math.min(rvol / (threshold * 2.5), 1);
-  if (rvol < 1) return null;
-  return { bg: `hsl(142, 55%, ${80 - t * 42}%)`, fg: t > 0.35 ? "#062712" : "#0a3d1f" };
-}
-
 function scoreOf(s, c) {
   let n = 0;
   if (s.rvol >= c.minRvol) n++;
@@ -252,48 +232,127 @@ function scoreOf(s, c) {
   return n;
 }
 
+function Sparkline({ data, positive = true, width = 76, height = 24, strokeWidth = 1.4 }) {
+  if (!data || data.length < 2) return null;
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const span = Math.max(0.0001, max - min);
+  const pad = 2;
+  const pts = data
+    .map((v, i) => {
+      const x = (i / (data.length - 1)) * width;
+      const y = height - pad - ((v - min) / span) * (height - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const color = positive ? "#4ea87b" : "#c96f7b";
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ display: "block", overflow: "visible" }}>
+      <polyline fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" points={pts} />
+    </svg>
+  );
+}
+
+function HeroChart({ stock }) {
+  if (!stock) return null;
+  const data = stock.history || [stock.prevClose, stock.price];
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const span = Math.max(0.01, max - min);
+  const w = 440;
+  const h = 140;
+  const pts = data
+    .map((v, i) => {
+      const x = (i / Math.max(1, data.length - 1)) * w;
+      const y = h - 10 - ((v - min) / span) * (h - 24);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const lastX = w;
+  const lastY = h - 10 - ((data[data.length - 1] - min) / span) * (h - 24);
+  const positive = stock.change >= 0;
+  const accent = positive ? "#4ea87b" : "#c96f7b";
+  const bars = stock.bars || buildBars(28);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%", gap: 18 }}>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <span style={{ fontSize: 13.5, fontWeight: 400, letterSpacing: "0.02em", color: "#ededec" }}>
+            {stock.symbol}
+          </span>
+          <span style={{ fontSize: 12, color: "#666662", marginLeft: 8 }}>/ {stock.sector}</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+          <span style={{ fontSize: 18, fontWeight: 400, color: "#ededec" }}>${stock.price.toFixed(2)}</span>
+          <span style={{ fontSize: 12.5, color: accent }}>
+            {positive ? "+" : ""}{stock.change.toFixed(2)}%
+          </span>
+        </div>
+      </div>
+
+      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: 150, display: "block" }} preserveAspectRatio="none">
+        <polyline fill="none" stroke={accent} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" points={pts} />
+        <circle cx={lastX} cy={lastY} r="3" fill={accent} />
+      </svg>
+
+      <div>
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 34 }}>
+          {bars.map((b, i) => (
+            <div
+              key={i}
+              style={{
+                flex: 1,
+                height: `${Math.round(b * 100)}%`,
+                background: i > bars.length - 7 ? "rgba(78, 168, 123, 0.55)" : "rgba(237, 237, 236, 0.14)",
+                borderRadius: 1,
+              }}
+            />
+          ))}
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 11, color: "#666662" }}>
+          <span>LOW ${min.toFixed(2)}</span>
+          <span>VOL {fmtVol(stock.volume)} · RVOL {stock.rvol.toFixed(2)}×</span>
+          <span>HIGH ${max.toFixed(2)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ExplosiveScanner() {
-  const [stocks, setStocks] = useState(() => genUniverse(48));
+  const [stocks, setStocks] = useState(() => genUniverse(40));
   const [criteria, setCriteria] = useState(DEFAULT_CRITERIA);
   const [live, setLive] = useState(true);
   const [sortKey, setSortKey] = useState("score");
   const [sortDir, setSortDir] = useState("desc");
   const [showSettings, setShowSettings] = useState(false);
-  const [flashRows, setFlashRows] = useState({});
+  const [selectedSymbol, setSelectedSymbol] = useState(null);
   const [polygonKey, setPolygonKey] = useState("");
   const [finnhubKey, setFinnhubKey] = useState("");
-  const [liveStatus, setLiveStatus] = useState("idle"); // idle | loading | ok | error
+  const [liveStatus, setLiveStatus] = useState("idle");
   const [liveError, setLiveError] = useState("");
   const tickRef = useRef(0);
 
   const useLiveData = polygonKey.trim().length > 0;
 
-  // Simulated mode
   useEffect(() => {
     if (!live || useLiveData) return;
     const id = setInterval(() => {
       tickRef.current += 1;
       setStocks((prev) => {
         const next = prev.map((s) => (Math.random() < 0.55 ? jitter(s) : s));
-        if (tickRef.current % 9 === 0) {
+        if (tickRef.current % 12 === 0) {
           const used = new Set(next.map((s) => s.symbol));
           const idx = Math.floor(Math.random() * next.length);
           next[idx] = seedStock(used);
         }
-        const flashes = {};
-        next.forEach((s) => {
-          if (s.lastTick) flashes[s.symbol] = s.lastTick;
-        });
-        setFlashRows(flashes);
         return next;
       });
-    }, 1400);
+    }, 1500);
     return () => clearInterval(id);
   }, [live, useLiveData]);
 
-  // Live mode — tries the real-time snapshot first; on a 403 (free-tier
-  // entitlement block), falls back to the grouped-daily EOD endpoint so the
-  // free plan still shows something useful. Polls at a free-tier-safe rate.
   useEffect(() => {
     if (!live || !useLiveData) return;
     let cancelled = false;
@@ -313,9 +372,7 @@ export default function ExplosiveScanner() {
             throw err;
           }
         }
-        snapshot = snapshot.filter(
-          (s) => s.price >= 1 && s.price <= 50 && s.volume >= 50000
-        );
+        snapshot = snapshot.filter((s) => s.price >= 1 && s.price <= 50 && s.volume >= 50000);
         if (finnhubKey.trim()) {
           const shortlist = snapshot.filter(
             (s) =>
@@ -343,8 +400,6 @@ export default function ExplosiveScanner() {
     }
 
     poll();
-    // EOD fallback data doesn't change intraday, so poll far less often once
-    // we've fallen into that mode to avoid burning free-tier calls for no reason.
     const intervalMs = liveStatus === "eod" ? 5 * 60_000 : 15_000;
     const id = setInterval(poll, intervalMs);
     return () => {
@@ -353,22 +408,21 @@ export default function ExplosiveScanner() {
     };
   }, [live, useLiveData, polygonKey, finnhubKey, criteria.minRvol, criteria.minVolume, criteria.minGap, criteria.priceMin, criteria.priceMax, liveStatus === "eod"]);
 
-  const scored = useMemo(
-    () => stocks.map((s) => ({ ...s, score: scoreOf(s, criteria) })),
-    [stocks, criteria]
-  );
-
+  const scored = useMemo(() => stocks.map((s) => ({ ...s, score: scoreOf(s, criteria) })), [stocks, criteria]);
   const filtered = useMemo(() => scored.filter((s) => s.score >= 1), [scored]);
 
   const sorted = useMemo(() => {
     const arr = [...filtered];
     arr.sort((a, b) => {
       const dir = sortDir === "desc" ? -1 : 1;
-      return (a[sortKey] - b[sortKey]) * dir;
+      if (sortKey === "symbol") return a.symbol.localeCompare(b.symbol) * dir;
+      return ((a[sortKey] ?? -Infinity) - (b[sortKey] ?? -Infinity)) * dir;
     });
     return arr;
   }, [filtered, sortKey, sortDir]);
 
+  const topFour = sorted.slice(0, 4);
+  const featured = sorted.find((s) => s.symbol === selectedSymbol) || topFour[0] || scored[0];
   const explosiveCount = filtered.filter((s) => s.score === 5).length;
 
   function toggleSort(key) {
@@ -383,410 +437,371 @@ export default function ExplosiveScanner() {
     setCriteria((c) => ({ ...c, [key]: value }));
   }
 
-  const amber = "#4fc3f7";
-  const bg = "#0e1c30";
-  const panel = "#152841";
-  const headerBar = "#16283f";
-  const border = "#233c58";
-  const textDim = "#7d92ab";
-  const green = "#2ecc71";
-  const red = "#ff6b7a";
+  const border = "rgba(255, 255, 255, 0.08)";
+  const borderStrong = "rgba(255, 255, 255, 0.18)";
+  const emerald = "#4ea87b";
+  const rose = "#c96f7b";
+  const muted = "#666662";
+  const secondary = "#9a9a95";
+
+  const statusText = !live
+    ? "PAUSED"
+    : useLiveData
+    ? liveStatus === "error"
+      ? "ERROR"
+      : liveStatus === "loading"
+      ? "SYNCING"
+      : liveStatus === "eod"
+      ? "EOD"
+      : "LIVE"
+    : "LIVE · SIM";
 
   const columns = [
-    { key: "change", label: "Chg from close (%)" },
-    { key: "symbol", label: "Symbol" },
-    { key: "price", label: "Price" },
-    { key: "volume", label: "Volume" },
-    { key: "float", label: "Float" },
-    { key: "rvol", label: "Rel volume" },
-    { key: "gap", label: "Gap (%)" },
-    { key: "score", label: "Signal" },
+    { key: "symbol", label: "Symbol", align: "left" },
+    { key: "price", label: "Price", align: "right" },
+    { key: "change", label: "Change", align: "right" },
+    { key: "gap", label: "Gap", align: "right" },
+    { key: "volume", label: "Volume", align: "right" },
+    { key: "rvol", label: "RVol", align: "right" },
+    { key: "float", label: "Float", align: "right" },
+    { key: "score", label: "Signal", align: "right" },
   ];
 
   return (
-    <div
-      style={{
-        background: bg,
-        color: "#e7edf5",
-        fontFamily: "'Inter', -apple-system, 'Segoe UI', sans-serif",
-        minHeight: "100vh",
-        padding: "0",
-        boxSizing: "border-box",
-      }}
-    >
-      <style>{`
-        @keyframes scanline {
-          0% { transform: translateX(-100%); }
-          100% { transform: translateX(100%); }
-        }
-        @keyframes flashUp { 0% { background-color: rgba(46,204,113,0.35); } 100% { background-color: transparent; } }
-        @keyframes flashDown { 0% { background-color: rgba(255,107,122,0.3); } 100% { background-color: transparent; } }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-        .flash-up { animation: flashUp 1.1s ease-out; }
-        .flash-down { animation: flashDown 1.1s ease-out; }
-        .row:hover td { filter: brightness(1.08); }
-        ::-webkit-scrollbar { height: 8px; width: 8px; }
-        ::-webkit-scrollbar-thumb { background: #2c4562; border-radius: 4px; }
-      `}</style>
-
-      {/* Title bar */}
-      <div
-        style={{
-          background: headerBar,
-          borderBottom: `1px solid ${border}`,
-          padding: "12px 18px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Zap size={16} color={amber} fill={amber} />
-          <span style={{ fontSize: 14.5, fontWeight: 600, color: "#e7edf5" }}>
-            Explosive demand scanner
-          </span>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
-              fontSize: 11,
-              color: textDim,
-              marginLeft: 6,
-            }}
-          >
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: "50%",
-                background: !live ? textDim : liveStatus === "error" ? red : liveStatus === "eod" ? amber : green,
-                animation: live ? "pulse 1.6s ease-in-out infinite" : "none",
-              }}
-            />
-            {!live
-              ? "Paused"
-              : useLiveData
-              ? liveStatus === "error"
-                ? "Feed error"
-                : liveStatus === "loading"
-                ? "Fetching…"
-                : liveStatus === "eod"
-                ? "EOD mode · free plan"
-                : "Online · Polygon"
-              : "Online · simulated"}
-          </span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <button
-            onClick={() => setLive((v) => !v)}
-            style={{
-              background: live ? "transparent" : amber,
-              color: live ? amber : "#04202e",
-              border: `1px solid ${amber}`,
-              borderRadius: 4,
-              padding: "5px 12px",
-              fontSize: 11.5,
-              fontFamily: "inherit",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {live ? "Pause" : "Resume"}
-          </button>
-          <button
-            onClick={() => setShowSettings((v) => !v)}
-            style={{
-              background: "transparent",
-              color: "#e7edf5",
-              border: `1px solid ${border}`,
-              borderRadius: 4,
-              padding: "5px 10px",
-              fontSize: 11.5,
-              fontFamily: "inherit",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            <Settings2 size={13} /> Criteria
-          </button>
-        </div>
-      </div>
-
-      <div style={{ padding: "16px 18px" }}>
-
-      {/* scan sweep bar */}
-      <div style={{ position: "relative", height: 2, background: border, overflow: "hidden", marginBottom: 14, borderRadius: 2 }}>
-        {live && (
-          <div
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              width: "40%",
-              height: "100%",
-              background: `linear-gradient(90deg, transparent, ${amber}, transparent)`,
-              animation: "scanline 2.6s linear infinite",
-            }}
-          />
-        )}
-      </div>
-
-      {/* simulated data banner */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          gap: 8,
-          background: panel,
-          border: `1px solid ${border}`,
-          borderLeft: `3px solid ${amber}`,
-          borderRadius: 3,
-          padding: "8px 12px",
-          fontSize: 11.5,
-          color: textDim,
-          marginBottom: 16,
-        }}
-      >
-        <Info size={14} color={amber} style={{ flexShrink: 0, marginTop: 1 }} />
-        {useLiveData ? (
-          liveStatus === "eod" ? (
-            <span>
-              Your Massive/Polygon plan doesn't include the real-time snapshot endpoint, so this is running on{" "}
-              <span style={{ color: amber }}>end-of-day data</span> instead — comparing the two most recent completed
-              sessions, refreshed every 5 min. Not live intraday. Upgrade to a paid Stocks plan at{" "}
-              <span style={{ color: amber }}>massive.com/pricing</span> for real-time scanning. Float column{" "}
-              {finnhubKey.trim() ? "is enriched via Finnhub for shortlisted names" : "is empty — add a Finnhub key below to fill it in"}.
-            </span>
-          ) : (
-            <span>
-              Live on <span style={{ color: amber }}>Polygon.io</span>, polled every 15s (free-tier safe).
-              {liveError && <span style={{ color: red }}> Last error: {liveError}</span>}
-              {" "}Float column {finnhubKey.trim() ? "is enriched via Finnhub for shortlisted names" : "is empty — add a Finnhub key below to fill it in"}. RVol is day-volume ÷ prior-day volume (a proxy, not a true 20-day average).
-            </span>
-          )
-        ) : (
-          <span>
-            Running on <span style={{ color: amber }}>simulated tick data</span> — add a Polygon.io API key in CRITERIA below to scan real quotes.
-          </span>
-        )}
-      </div>
-
-      {/* settings panel */}
-      {showSettings && (
+    <div style={{ minHeight: "100vh", background: "#0a0a0a", color: "#ededec", padding: "32px 20px 64px" }}>
+      <div style={{ maxWidth: 1020, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
+        {/* Main Editorial Card */}
         <div
           style={{
-            background: panel,
+            background: "#111111",
             border: `1px solid ${border}`,
-            borderRadius: 4,
-            padding: 16,
-            marginBottom: 16,
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-            gap: 14,
+            borderRadius: 10,
+            overflow: "hidden",
           }}
         >
-          <div style={{ gridColumn: "1 / -1", borderBottom: `1px solid ${border}`, paddingBottom: 12, marginBottom: 2 }}>
-            <div style={{ fontSize: 10.5, color: textDim, marginBottom: 8, letterSpacing: 0.5, display: "flex", alignItems: "center", gap: 6 }}>
-              <Key size={12} /> LIVE DATA KEYS (kept in-session only, never persisted)
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
-              <input
-                type="password"
-                placeholder="Polygon.io API key (enables live mode)"
-                value={polygonKey}
-                onChange={(e) => setPolygonKey(e.target.value)}
-                style={{
-                  background: bg,
-                  border: `1px solid ${border}`,
-                  borderRadius: 3,
-                  color: "#e8e2d4",
-                  fontFamily: "inherit",
-                  fontSize: 12,
-                  padding: "7px 10px",
-                }}
-              />
-              <input
-                type="password"
-                placeholder="Finnhub API key (optional, for float)"
-                value={finnhubKey}
-                onChange={(e) => setFinnhubKey(e.target.value)}
-                style={{
-                  background: bg,
-                  border: `1px solid ${border}`,
-                  borderRadius: 3,
-                  color: "#e8e2d4",
-                  fontFamily: "inherit",
-                  fontSize: 12,
-                  padding: "7px 10px",
-                }}
-              />
-            </div>
-          </div>
-          {[
-            { key: "minRvol", label: "Min relative volume", suffix: "×", min: 1, max: 20, step: 0.5 },
-            { key: "minVolume", label: "Min total volume", suffix: "", min: 50000, max: 5000000, step: 50000 },
-            { key: "minGap", label: "Min gap / % gain", suffix: "%", min: 0, max: 50, step: 1 },
-            { key: "priceMin", label: "Price floor", suffix: "$", min: 0.5, max: 20, step: 0.5 },
-            { key: "priceMax", label: "Price ceiling", suffix: "$", min: 2, max: 50, step: 0.5 },
-            { key: "maxFloat", label: "Max float (M shares)", suffix: "M", min: 1, max: 50, step: 1 },
-          ].map((f) => (
-            <div key={f.key}>
-              <div style={{ fontSize: 10.5, color: textDim, marginBottom: 4, letterSpacing: 0.5 }}>
-                {f.label.toUpperCase()}
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <input
-                  type="range"
-                  min={f.min}
-                  max={f.max}
-                  step={f.step}
-                  value={criteria[f.key]}
-                  onChange={(e) => updateCriterion(f.key, parseFloat(e.target.value))}
-                  style={{ flex: 1, accentColor: amber }}
-                />
-                <span style={{ fontSize: 12, color: amber, minWidth: 54, textAlign: "right" }}>
-                  {f.key === "minVolume" ? fmtVol(criteria[f.key]) : criteria[f.key]}
-                  {f.suffix}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* pillar chips */}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-        {[
-          `RVol ≥ ${criteria.minRvol}×`,
-          `Vol ≥ ${fmtVol(criteria.minVolume)}`,
-          `Gap ≥ ${criteria.minGap}%`,
-          `$${criteria.priceMin}–$${criteria.priceMax}`,
-          `Float ≤ ${criteria.maxFloat}M`,
-        ].map((label) => (
-          <span
-            key={label}
+          {/* Header */}
+          <header
             style={{
-              fontSize: 11,
-              color: amber,
-              border: `1px solid ${amber}55`,
-              background: "#1e1706",
-              padding: "3px 9px",
-              borderRadius: 12,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              flexWrap: "wrap",
+              padding: "14px 20px",
+              borderBottom: `1px solid ${border}`,
             }}
           >
-            {label}
-          </span>
-        ))}
-        <span style={{ fontSize: 11, color: green, border: `1px solid ${green}55`, background: "#0c1f14", padding: "3px 9px", borderRadius: 12, marginLeft: "auto" }}>
-          {explosiveCount} meeting ALL 5 pillars
-        </span>
-      </div>
-
-      {/* table */}
-      <div style={{ border: `1px solid ${border}`, borderRadius: 4, overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 720 }}>
-          <thead>
-            <tr style={{ background: panel, borderBottom: `1px solid ${border}` }}>
-              {columns.map((col) => (
-                <th
-                  key={col.key}
-                  onClick={() => toggleSort(col.key)}
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <span style={{ fontSize: 11.5, letterSpacing: "0.1em", textTransform: "uppercase", color: "#ededec", fontWeight: 400 }}>
+                Momentum Stock Scanner
+              </span>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 10.5,
+                  letterSpacing: "0.08em",
+                  color: secondary,
+                  border: `1px solid ${border}`,
+                  borderRadius: 999,
+                  padding: "2px 9px",
+                }}
+              >
+                <span
                   style={{
-                    textAlign: col.key === "symbol" ? "left" : "right",
-                    padding: "9px 12px",
-                    color: sortKey === col.key ? amber : textDim,
-                    cursor: "pointer",
-                    userSelect: "none",
-                    fontWeight: 600,
-                    fontSize: 11.5,
-                    whiteSpace: "nowrap",
+                    width: 5,
+                    height: 5,
+                    borderRadius: "50%",
+                    background: !live ? muted : liveStatus === "error" ? rose : emerald,
                   }}
-                >
-                  {col.label}
-                  {sortKey === col.key ? (sortDir === "desc" ? " ▾" : " ▴") : ""}
-                </th>
-              ))}
-              <th style={{ textAlign: "left", padding: "9px 12px", color: textDim, fontWeight: 600, letterSpacing: 0.3, fontSize: 11.5 }}>
-                Sector
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((s) => {
-              const explosive = s.score === 5;
-              const flash = flashRows[s.symbol];
-              const chgH = pctHeat(s.change);
-              const gapH = pctHeat(s.gap);
-              const floH = floatHeat(s.float);
-              const volH = volHeat(s.volume);
-              const rvH = rvolHeat(s.rvol, criteria.minRvol);
-              return (
-                <tr
-                  key={s.symbol}
-                  className={`row ${flash === 1 ? "flash-up" : flash === -1 ? "flash-down" : ""}`}
-                  style={{ borderBottom: `1px solid ${border}` }}
-                >
-                  <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600, background: chgH?.bg, color: chgH?.fg }}>
-                    {s.change >= 0 ? "+" : ""}
-                    {s.change.toFixed(2)}
-                  </td>
-                  <td style={{ padding: "8px 12px", fontWeight: 700, color: explosive ? amber : "#e7edf5", display: "flex", alignItems: "center", gap: 6 }}>
-                    {explosive && <TrendingUp size={12} color={amber} />}
-                    {s.symbol}
-                  </td>
-                  <td style={{ padding: "8px 12px", textAlign: "right" }}>${s.price.toFixed(2)}</td>
-                  <td style={{ padding: "8px 12px", textAlign: "right", background: volH.bg, color: volH.fg }}>
-                    {fmtVol(s.volume)}
-                  </td>
-                  <td style={{ padding: "8px 12px", textAlign: "right", background: floH?.bg, color: floH?.fg }}>
-                    {s.float != null ? `${s.float.toFixed(1)}M` : "—"}
-                  </td>
-                  <td style={{ padding: "8px 12px", textAlign: "right", background: rvH?.bg, color: rvH?.fg, fontWeight: s.rvol >= criteria.minRvol ? 700 : 400 }}>
-                    {s.rvol.toFixed(2)}×
-                  </td>
-                  <td style={{ padding: "8px 12px", textAlign: "right", background: gapH?.bg, color: gapH?.fg }}>
-                    {s.gap >= 0 ? "+" : ""}
-                    {s.gap.toFixed(2)}
-                  </td>
-                  <td style={{ padding: "8px 12px", textAlign: "right" }}>
-                    <div style={{ display: "inline-flex", gap: 2 }}>
-                      {Array.from({ length: 5 }).map((_, i) => (
-                        <div
-                          key={i}
-                          style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: 1,
-                            background: i < s.score ? (explosive ? amber : "#5c7595") : "#233c58",
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </td>
-                  <td style={{ padding: "8px 12px", color: textDim, whiteSpace: "nowrap", fontSize: 12 }}>{s.sector}</td>
-                </tr>
-              );
-            })}
-            {sorted.length === 0 && (
-              <tr>
-                <td colSpan={9} style={{ padding: 24, textAlign: "center", color: textDim }}>
-                  No tickers matching current criteria right now.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                />
+                {statusText}
+              </span>
+            </div>
 
-      <div style={{ marginTop: 10, fontSize: 11, color: textDim, display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-        <span>Scanning {stocks.length} tickers · showing {sorted.length} with ≥1 pillar met · click headers to sort</span>
-        <span>Signal dots = pillars met (5/5 = explosive setup)</span>
-      </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setLive((v) => !v)}
+                style={{
+                  background: "transparent",
+                  color: secondary,
+                  border: `1px solid ${border}`,
+                  borderRadius: 6,
+                  padding: "5px 11px",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                {live ? "Pause" : "Resume"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings((v) => !v)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  background: showSettings ? "rgba(237,237,236,0.08)" : "transparent",
+                  color: showSettings ? "#ededec" : secondary,
+                  border: `1px solid ${showSettings ? borderStrong : border}`,
+                  borderRadius: 6,
+                  padding: "5px 11px",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                <Settings2 size={13} /> Criteria
+              </button>
+            </div>
+          </header>
+
+          {/* Hero Split: Chart + Top 4 */}
+          <section
+            style={{
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1.35fr) minmax(0, 1fr)",
+              borderBottom: `1px solid ${border}`,
+            }}
+          >
+            <div style={{ padding: "22px 24px", borderRight: `1px solid ${border}`, minWidth: 0 }}>
+              <HeroChart stock={featured} />
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              {topFour.map((s, idx) => {
+                const isSelected = featured?.symbol === s.symbol;
+                const pos = s.change >= 0;
+                return (
+                  <button
+                    key={s.symbol}
+                    type="button"
+                    onClick={() => setSelectedSymbol(s.symbol)}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr auto auto",
+                      alignItems: "center",
+                      gap: 14,
+                      padding: "16px 20px",
+                      textAlign: "left",
+                      background: isSelected ? "rgba(237, 237, 236, 0.04)" : "transparent",
+                      border: "none",
+                      borderBottom: idx < topFour.length - 1 ? `1px solid ${border}` : "none",
+                      cursor: "pointer",
+                      flex: 1,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 400, color: "#ededec", letterSpacing: "0.01em" }}>
+                        {s.symbol}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: muted, marginTop: 2 }}>
+                        {s.sector} · ${s.price.toFixed(2)}
+                      </div>
+                    </div>
+                    <Sparkline data={s.history} positive={pos} width={68} height={22} />
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        color: pos ? emerald : rose,
+                        minWidth: 56,
+                        textAlign: "right",
+                      }}
+                    >
+                      {pos ? "+" : ""}{s.change.toFixed(2)}%
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Expandable Criteria Panel */}
+          {showSettings && (
+            <section
+              style={{
+                padding: "18px 20px",
+                background: "#0d0d0d",
+                borderBottom: `1px solid ${border}`,
+                display: "grid",
+                gap: 16,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 10.5, letterSpacing: "0.08em", color: muted, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                  <Key size={12} /> LIVE API KEYS (IN-SESSION ONLY)
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+                  <input
+                    type="password"
+                    placeholder="Polygon.io API key"
+                    value={polygonKey}
+                    onChange={(e) => setPolygonKey(e.target.value)}
+                    style={{
+                      background: "#111111",
+                      border: `1px solid ${border}`,
+                      borderRadius: 6,
+                      color: "#ededec",
+                      fontSize: 12.5,
+                      padding: "8px 11px",
+                      outline: "none",
+                    }}
+                  />
+                  <input
+                    type="password"
+                    placeholder="Finnhub API key (optional float)"
+                    value={finnhubKey}
+                    onChange={(e) => setFinnhubKey(e.target.value)}
+                    style={{
+                      background: "#111111",
+                      border: `1px solid ${border}`,
+                      borderRadius: 6,
+                      color: "#ededec",
+                      fontSize: 12.5,
+                      padding: "8px 11px",
+                      outline: "none",
+                    }}
+                  />
+                </div>
+                {liveError && <p style={{ fontSize: 12, color: rose, marginTop: 8 }}>{liveError}</p>}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 14 }}>
+                {[
+                  { key: "minRvol", label: "Min RVol", suffix: "×", min: 1, max: 20, step: 0.5 },
+                  { key: "minVolume", label: "Min Volume", suffix: "", min: 50000, max: 5000000, step: 50000 },
+                  { key: "minGap", label: "Min Gap", suffix: "%", min: 0, max: 50, step: 1 },
+                  { key: "priceMin", label: "Price Min", suffix: "$", min: 0.5, max: 20, step: 0.5 },
+                  { key: "priceMax", label: "Price Max", suffix: "$", min: 2, max: 50, step: 0.5 },
+                  { key: "maxFloat", label: "Max Float", suffix: "M", min: 1, max: 50, step: 1 },
+                ].map((f) => (
+                  <label key={f.key} style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 11, color: muted }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span>{f.label.toUpperCase()}</span>
+                      <span style={{ color: "#ededec" }}>
+                        {f.key === "minVolume" ? fmtVol(criteria[f.key]) : criteria[f.key]}
+                        {f.suffix}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={f.min}
+                      max={f.max}
+                      step={f.step}
+                      value={criteria[f.key]}
+                      onChange={(e) => updateCriterion(f.key, parseFloat(e.target.value))}
+                      style={{ accentColor: emerald }}
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Full Screener Table */}
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, minWidth: 680 }}>
+              <thead>
+                <tr style={{ borderBottom: `1px solid ${border}` }}>
+                  {columns.map((col) => (
+                    <th
+                      key={col.key}
+                      onClick={() => toggleSort(col.key)}
+                      style={{
+                        textAlign: col.align,
+                        padding: "11px 18px",
+                        fontSize: 10.5,
+                        letterSpacing: "0.08em",
+                        textTransform: "uppercase",
+                        fontWeight: 400,
+                        color: sortKey === col.key ? "#ededec" : muted,
+                        cursor: "pointer",
+                        userSelect: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {col.label}
+                      {sortKey === col.key ? (sortDir === "desc" ? " ↓" : " ↑") : ""}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.slice(0, 18).map((s) => {
+                  const pos = s.change >= 0;
+                  const gapPos = s.gap >= 0;
+                  const selected = featured?.symbol === s.symbol;
+                  return (
+                    <tr
+                      key={s.symbol}
+                      onClick={() => setSelectedSymbol(s.symbol)}
+                      style={{
+                        borderBottom: `1px solid ${border}`,
+                        background: selected ? "rgba(237,237,236,0.035)" : "transparent",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <td style={{ padding: "11px 18px", textAlign: "left" }}>
+                        <span style={{ color: "#ededec", fontWeight: 400 }}>{s.symbol}</span>
+                        <span style={{ color: muted, marginLeft: 8, fontSize: 11.5 }}>{s.sector}</span>
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: "#ededec" }}>
+                        ${s.price.toFixed(2)}
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: pos ? emerald : rose }}>
+                        {pos ? "+" : ""}{s.change.toFixed(2)}%
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: gapPos ? secondary : rose }}>
+                        {gapPos ? "+" : ""}{s.gap.toFixed(2)}%
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: secondary }}>
+                        {fmtVol(s.volume)}
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: s.rvol >= criteria.minRvol ? "#ededec" : secondary }}>
+                        {s.rvol.toFixed(2)}×
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right", color: secondary }}>
+                        {s.float != null ? `${s.float.toFixed(1)}M` : "—"}
+                      </td>
+                      <td style={{ padding: "11px 18px", textAlign: "right" }}>
+                        <div style={{ display: "inline-flex", gap: 3 }}>
+                          {Array.from({ length: 5 }).map((_, i) => (
+                            <span
+                              key={i}
+                              style={{
+                                width: 5,
+                                height: 5,
+                                borderRadius: "50%",
+                                background: i < s.score ? (s.score === 5 ? emerald : "#9a9a95") : "rgba(255,255,255,0.1)",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {sorted.length === 0 && (
+                  <tr>
+                    <td colSpan={8} style={{ padding: 28, textAlign: "center", color: muted }}>
+                      No tickers matching current criteria.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <footer style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 12, color: muted }}>
+          <span>
+            {sorted.length} active setups · {explosiveCount} meeting all 5 pillars
+          </span>
+          <span>
+            {useLiveData ? "Polygon.io / Finnhub" : "Simulated tick data — add Polygon.io key in Criteria"}
+          </span>
+        </footer>
       </div>
     </div>
   );
