@@ -320,9 +320,21 @@ const HeroChart = memo(function HeroChart({ stock }) {
   );
 });
 
+const CRITERIA_KEY = "mss-criteria";
+
+function loadCriteria() {
+  try {
+    const raw = localStorage.getItem(CRITERIA_KEY);
+    if (!raw) return DEFAULT_CRITERIA;
+    return { ...DEFAULT_CRITERIA, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_CRITERIA;
+  }
+}
+
 export default function ExplosiveScanner() {
   const [stocks, setStocks] = useState(() => genUniverse(40));
-  const [criteria, setCriteria] = useState(DEFAULT_CRITERIA);
+  const [criteria, setCriteria] = useState(loadCriteria);
   const [live, setLive] = useState(true);
   const [sortKey, setSortKey] = useState("score");
   const [sortDir, setSortDir] = useState("desc");
@@ -445,7 +457,16 @@ export default function ExplosiveScanner() {
   }
 
   function updateCriterion(key, value) {
-    setCriteria((c) => ({ ...c, [key]: value }));
+    setCriteria((c) => {
+      const next = { ...c, [key]: value };
+      try { localStorage.setItem(CRITERIA_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
+
+  function resetCriteria() {
+    setCriteria(DEFAULT_CRITERIA);
+    try { localStorage.removeItem(CRITERIA_KEY); } catch {}
   }
 
   const border = "rgba(255, 255, 255, 0.08)";
@@ -698,6 +719,23 @@ export default function ExplosiveScanner() {
                 {liveError && <p style={{ fontSize: 12, color: rose, marginTop: 8 }}>{liveError}</p>}
               </div>
 
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  onClick={resetCriteria}
+                  style={{
+                    background: "transparent",
+                    color: secondary,
+                    border: `1px solid ${border}`,
+                    borderRadius: 6,
+                    padding: "4px 10px",
+                    fontSize: 11.5,
+                    cursor: "pointer",
+                  }}
+                >
+                  Reset criteria
+                </button>
+              </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 14 }}>
                 {[
                   { key: "minRvol", label: "Min RVol", suffix: "×", min: 1, max: 20, step: 0.5 },
