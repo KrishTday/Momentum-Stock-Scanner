@@ -445,16 +445,16 @@ export default function ExplosiveScanner() {
   const secondary = "#9a9a95";
 
   const statusText = !live
-    ? "PAUSED"
+    ? "Paused"
     : useLiveData
     ? liveStatus === "error"
-      ? "ERROR"
+      ? "Error"
       : liveStatus === "loading"
-      ? "SYNCING"
+      ? "Syncing"
       : liveStatus === "eod"
       ? "EOD"
-      : "LIVE"
-    : "LIVE · SIM";
+      : "Live"
+    : "Simulated";
 
   const columns = [
     { key: "symbol", label: "Symbol", align: "left" },
@@ -492,30 +492,15 @@ export default function ExplosiveScanner() {
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <span style={{ fontSize: 11.5, letterSpacing: "0.1em", textTransform: "uppercase", color: "#ededec", fontWeight: 400 }}>
+              <span style={{ fontSize: 13, color: "#ededec", fontWeight: 400, letterSpacing: "-0.01em" }}>
                 Momentum Stock Scanner
               </span>
               <span
                 style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontSize: 10.5,
-                  letterSpacing: "0.08em",
-                  color: secondary,
-                  border: `1px solid ${border}`,
-                  borderRadius: 999,
-                  padding: "2px 9px",
+                  fontSize: 12,
+                  color: !live ? muted : liveStatus === "error" ? rose : muted,
                 }}
               >
-                <span
-                  style={{
-                    width: 5,
-                    height: 5,
-                    borderRadius: "50%",
-                    background: !live ? muted : liveStatus === "error" ? rose : emerald,
-                  }}
-                />
                 {statusText}
               </span>
             </div>
