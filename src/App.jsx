@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, memo } from "react";
 import { Settings2, Key } from "lucide-react";
 
 async function parsePolygonError(res) {
@@ -232,7 +232,7 @@ function scoreOf(s, c) {
   return n;
 }
 
-function Sparkline({ data, positive = true, width = 76, height = 24, strokeWidth = 1.4 }) {
+const Sparkline = memo(function Sparkline({ data, positive = true, width = 76, height = 24, strokeWidth = 1.4 }) {
   if (!data || data.length < 2) return null;
   const min = Math.min(...data);
   const max = Math.max(...data);
@@ -251,9 +251,9 @@ function Sparkline({ data, positive = true, width = 76, height = 24, strokeWidth
       <polyline fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" points={pts} />
     </svg>
   );
-}
+});
 
-function HeroChart({ stock }) {
+const HeroChart = memo(function HeroChart({ stock }) {
   if (!stock) return null;
   const data = stock.history || [stock.prevClose, stock.price];
   const min = Math.min(...data);
@@ -318,7 +318,7 @@ function HeroChart({ stock }) {
       </div>
     </div>
   );
-}
+});
 
 export default function ExplosiveScanner() {
   const [stocks, setStocks] = useState(() => genUniverse(40));
